@@ -1,0 +1,128 @@
+name: Build TWRP (Galaxy A01)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: "true = build TWRP, false = only fetch the manifest"
+        type: boolean
+        default: true
+
+env:
+  BUILD: ${{ github.event.inputs.build || 'true' }}
+  MANIFEST: https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git
+  BRANCH: twrp-12.1
+
+jobs:
+  twrp:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift
+          sudo docker image prune -af
+          df -h /
+
+      - name: Swap
+        run: |
+          sudo fallocate -l 12G /mnt/twrp.swap
+          sudo chmod 600 /mnt/twrp.swap
+          sudo mkswap /mnt/twrp.swap
+          sudo swapon /mnt/twrp.swap
+
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential curl flex git gnupg gperf libncurses5 libncurses5-dev ncurses-term libssl-dev libxml2-utils openjdk-11-jdk-headless python3 rsync unzip xsltproc zip zlib1g-dev
+          sudo curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo
+          sudo chmod +x /usr/local/bin/repo
+          git config --global user.name ci
+          git config --global user.email ci@example.com
+
+      - name: Manifest and sources
+        run: |
+          mkdir -p "$HOME/twrp" && cd "$HOME/twrp"
+          if [ ! -f build/envsetup.sh ]; then
+            repo init --depth=1 -u "$MANIFEST" -b "$BRANCH" </dev/null
+            if [ "$BUILD" = "true" ]; then
+              repo sync -c --no-clone-bundle --no-tags --optimized-fetch --force-sync -j4
+            fi
+          fi
+
+      - name: Device tree
+        if: env.BUILD == 'true'
+        run: |
+          mkdir -p "$HOME/twrp/device/samsung"
+          rsync -a --delete device/samsung/a01q/ "$HOME/twrp/device/samsung/a01q/"
+          # an upload through Windows or the web page drops the executable bit
+          root="$HOME/twrp/device/samsung/a01q/recovery/root"
+          chmod 755 "$root"/system/bin/* "$root"/vendor/bin/qseecomd "$root"/vendor/bin/hw/*
+          git -C "$HOME/twrp/bootable/recovery" checkout -q .
+          python3 patches/apply.py "$HOME/twrp/bootable/recovery"
+          # libresetprop (needed by FBE decryption) is built from magisk-prebuilt
+          rm -rf "$HOME/twrp/external/magisk-prebuilt"
+          git clone --depth 1 -b android-11 --recurse-submodules --shallow-submodules \
+            https://github.com/TeamWin/external_magisk-prebuilt "$HOME/twrp/external/magisk-prebuilt"
+          # upstream hardcodes system/lib64; this recovery is 32-bit
+          sed -i 's#/system/lib64$#/system/lib#' "$HOME/twrp/external/magisk-prebuilt/resetprop/Android.mk"
+
+      - name: nano with Cyrillic
+        if: env.BUILD == 'true'
+        run: |
+          pip3 install ziglang==0.17.1
+          root="$HOME/twrp/device/samsung/a01q/recovery/root/system/bin"
+          mkdir -p "$root"
+          bash tools/build_nano.sh "$HOME/twrp/external/nano" "$HOME/twrp/external/libncurses" "$root/nano"
+          chmod 755 "$root/nano"
+
+      - name: Build recovery
+        if: env.BUILD == 'true'
+        run: |
+          set -o pipefail
+          cd "$HOME/twrp"
+          export ALLOW_MISSING_DEPENDENCIES=true LC_ALL=C
+          source build/envsetup.sh
+          lunch twrp_a01q-eng
+          mka recoveryimage 2>&1 | tee "$HOME/build.log"
+
+      - name: Report errors
+        if: failure() || (success() && env.BUILD == 'true')
+        run: |
+          df -h / || true
+          [ -f "$HOME/build.log" ] || exit 0
+          report() { [ -n "$3" ] && echo "::$1 title=$2::$(printf '%s' "$3" | head -c 3500 | sed 's/%/%25/g' | awk '{printf "%s%%0A",$0}')"; return 0; }
+          if [ "${{ job.status }}" = "failure" ]; then
+            report error "first errors" "$(grep -n -m8 -A6 -E 'FAILED:|error:|^ninja: error' "$HOME/build.log")"
+            report error "log tail" "$(tail -n 40 "$HOME/build.log")"
+          else
+            report notice "warnings in device tree" "$(grep -i 'warning' "$HOME/build.log" | grep -E 'a01q' | sort -u | head -30)"
+          fi
+
+      - name: Package (Odin .tar)
+        if: env.BUILD == 'true'
+        run: |
+          root="$HOME/twrp/out/target/product/a01q/recovery/root"
+          for f in system/bin/nano system/lib/libresetprop.so system/bin/hwservicemanager vendor/bin/qseecomd; do
+            test -e "$root/$f" || { echo "::error::missing in ramdisk: $f"; exit 1; }
+          done
+          missing=""
+          for c in sh basename blockdev cat chmod cp cut dd df grep head mkdir mount mv rm sed sha256sum sleep sync tail tr umount unzip sgdisk mke2fs mkfs.fat mkexfatfs; do
+            [ -e "$root/system/bin/$c" ] || [ -L "$root/system/bin/$c" ] || missing="$missing $c"
+          done
+          [ -z "$missing" ] || { echo "::error::commands used by addonctl are missing:$missing"; exit 1; }
+          mkdir -p artifacts
+          cp "$HOME/twrp/out/target/product/a01q/recovery.img" artifacts/
+          test "$(stat -c%s artifacts/recovery.img)" -le 67108864
+          cd artifacts
+          python3 "$HOME/twrp/external/avb/avbtool.py" make_vbmeta_image --flags 3 --padding_size 4096 --output vbmeta_disabled.img
+          tar -H ustar -cf twrp-A01.tar recovery.img vbmeta_disabled.img
+          sha256sum recovery.img vbmeta_disabled.img twrp-A01.tar > SHA256SUMS
+
+      - uses: actions/upload-artifact@v7
+        if: env.BUILD == 'true'
+        with:
+          name: twrp-A01
+          path: artifacts/
