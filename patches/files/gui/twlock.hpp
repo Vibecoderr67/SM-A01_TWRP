@@ -26,7 +26,7 @@ void Lock_Tick();                         // closes USB once nothing is running
 void Note_Add(const std::string& text);   // newest first
 void Note_Operation(const std::string& operation, bool failed);
 struct Note { std::string time, text; };
-const std::vector<Note>& Note_List();
+std::vector<Note> Note_List();
 void Note_Clear();
 
 void Torch_Toggle();

@@ -7,6 +7,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <algorithm>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,8 @@ const size_t NOTES = 20;
 const double GRACE = 0.6;          // seconds in which power pressed again takes the lock back
 
 std::vector<Note> notes;
+// an operation adds from its own thread while the lock screen is drawn
+std::mutex notes_mutex;
 bool active = false, was_active = false;
 double engaged_at = 0;
 std::string usb_udc;               // the USB controller that was taken from the gadget
@@ -291,13 +294,23 @@ void Note_Add(const std::string& text)
 	char stamp[8] = "";
 	time_t now = time(0);
 	strftime(stamp, sizeof(stamp), "%H:%M", localtime(&now));
+	std::lock_guard<std::mutex> lock(notes_mutex);
 	notes.insert(notes.begin(), {stamp, text});
 	if (notes.size() > NOTES)
 		notes.pop_back();
 }
 
-const std::vector<Note>& Note_List() { return notes; }
-void Note_Clear() { notes.clear(); }
+std::vector<Note> Note_List()
+{
+	std::lock_guard<std::mutex> lock(notes_mutex);
+	return notes;
+}
+
+void Note_Clear()
+{
+	std::lock_guard<std::mutex> lock(notes_mutex);
+	notes.clear();
+}
 
 // only operations that take time or change the phone are worth a notification
 static std::string operation_title(const std::string& operation)

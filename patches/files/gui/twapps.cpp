@@ -1,4 +1,5 @@
 // Installed applications: packages.xml (text or Android binary XML), names from the apk
+#include <ctype.h>
 #include <dirent.h>
 #include <ftw.h>
 #include <fcntl.h>
@@ -14,7 +15,6 @@
 
 #include <ziparchive/zip_archive.h>
 
-#include "rapidxml.hpp"
 #include "fmlist.hpp"
 #include "twapps.hpp"
 #include "twstate.hpp"
@@ -133,18 +133,39 @@ bool abx_packages(const std::string& in, std::vector<Attrs>& out)
 	return !bad;
 }
 
-bool text_packages(std::string in, std::vector<Attrs>& out)
+// The attributes of every <package>. Read by hand: rapidxml is built without
+// exceptions here and hangs or crashes on a damaged file.
+bool text_packages(const std::string& in, std::vector<Attrs>& out)
 {
-	in.push_back('\0');
-	rapidxml::xml_document<> doc;
-	doc.parse<0>(&in[0]);
-	rapidxml::xml_node<>* top = doc.first_node("packages");
-	if (!top)
+	if (in.find("<packages") == std::string::npos)
 		return false;
-	for (rapidxml::xml_node<>* n = top->first_node("package"); n; n = n->next_sibling("package")) {
-		out.push_back(Attrs());
-		for (rapidxml::xml_attribute<>* a = n->first_attribute(); a; a = a->next_attribute())
-			out.back()[a->name()] = a->value();
+	for (size_t at = 0; (at = in.find("<package ", at)) != std::string::npos;) {
+		Attrs attrs;
+		size_t i = at + 8;
+		while (true) {
+			while (i < in.size() && isspace((unsigned char)in[i]))
+				i++;
+			if (i >= in.size())
+				return false;
+			if (in[i] == '>' || in[i] == '/')
+				break;
+			const size_t eq = in.find('=', i);
+			if (eq == std::string::npos || eq + 1 >= in.size() || (in[eq + 1] != '"' && in[eq + 1] != '\''))
+				return false;
+			const size_t end = in.find(in[eq + 1], eq + 2);
+			if (end == std::string::npos)
+				return false;
+			std::string value = in.substr(eq + 2, end - eq - 2);
+			const char* const entities[][2] = { { "&lt;", "<" }, { "&gt;", ">" }, { "&quot;", "\"" },
+					{ "&apos;", "'" }, { "&amp;", "&" } };
+			for (const auto& e : entities)
+				for (size_t k = 0; (k = value.find(e[0], k)) != std::string::npos; k++)
+					value.replace(k, strlen(e[0]), e[1]);
+			attrs[in.substr(i, eq - i)] = value;
+			i = end + 1;
+		}
+		out.push_back(attrs);
+		at = i;
 	}
 	return true;
 }
@@ -154,7 +175,7 @@ bool text_packages(std::string in, std::vector<Attrs>& out)
 uint32_t le(const std::string& d, size_t at, int bytes)
 {
 	uint32_t v = 0;
-	if (at + bytes > d.size())
+	if (at > d.size() || (size_t)bytes > d.size() - at)
 		return 0;
 	while (bytes--)
 		v = v << 8 | (unsigned char)d[at + bytes];
@@ -195,7 +216,7 @@ std::string pool_string(const std::string& d, size_t pool, uint32_t i)
 		uint32_t n = le(d, at++, 1);
 		if (n & 0x80)
 			n = (n & 0x7f) << 8 | le(d, at++, 1);
-		if (at + n <= d.size())
+		if (at <= d.size() && n <= d.size() - at)
 			out = d.substr(at, n);
 	} else {
 		uint32_t n = le(d, at, 2);
@@ -225,7 +246,7 @@ bool manifest_label(const std::string& d, std::string& text, uint32_t& id)
 	size_t pool = 0, map = 0, map_n = 0;
 	for (size_t at = 8; at + 8 <= d.size();) {
 		const uint32_t type = le(d, at, 2), size = le(d, at + 4, 4);
-		if (size < 8 || at + size > d.size())
+		if (size < 8 || size > d.size() - at)
 			break;
 		if (type == 1 && !pool) {
 			pool = at;
@@ -265,17 +286,19 @@ std::string resource_text(const std::string& d, uint32_t id, const std::string& 
 		uint32_t best_kind = 0, best_value = 0;
 		for (size_t at = le(d, 2, 2); at + 8 <= d.size();) {
 			const uint32_t type = le(d, at, 2), size = le(d, at + 4, 4);
-			if (size < 8 || at + size > d.size())
+			if (size < 8 || size > d.size() - at)
 				break;
 			if (type == 1 && !strings) {
 				strings = at;
 			} else if (type == 0x200 && le(d, at + 8, 4) == id >> 24) {
 				for (size_t c = at + le(d, at + 2, 2); c + 8 <= at + size;) {
 					const uint32_t ct = le(d, c, 2), cs = le(d, c + 4, 4), head = le(d, c + 2, 2);
-					if (cs < 8 || c + cs > at + size)
+					if (cs < 8 || cs > at + size - c)
 						break;
 					if (ct == 0x201 && le(d, c + 8, 1) == (id >> 16 & 0xff)) {
-						const uint32_t flags = le(d, c + 9, 1), count = le(d, c + 12, 4);
+						const uint32_t flags = le(d, c + 9, 1);
+						// no more places than the chunk has room for
+						const uint32_t count = std::min(le(d, c + 12, 4), cs / 2);
 						const uint32_t start = le(d, c + 16, 4), entry = id & 0xffff;
 						// the language of this configuration: two letters or nothing
 						std::string lang = d.substr(c + 28, 2);
