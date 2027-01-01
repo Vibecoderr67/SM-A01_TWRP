@@ -222,7 +222,7 @@ void FmSel_Open(const std::string& dir)
 			struct stat st;
 			bool known = lstat(full.c_str(), &st) == 0;
 			bool is_dir = known && S_ISDIR(st.st_mode);
-			entries.push_back({n, full, is_dir, false, known && !is_dir ? (unsigned long long)st.st_size : 0});
+			entries.push_back({n, full, is_dir, false, known && !is_dir ? (unsigned long long)st.st_size : 0, 0});
 		}
 		closedir(d);
 	}

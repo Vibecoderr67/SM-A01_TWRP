@@ -530,7 +530,7 @@ bool Apps_Removable(const App& a)
 bool Apps_Save(const App& a, const std::string& folder, std::string& out)
 {
 	const std::vector<std::string> files = apks(a.path);
-	if (files.empty() || !safe_name(a.pkg == "android" ? "system.android" : a.pkg) && a.pkg != "android")
+	if (files.empty() || (!safe_name(a.pkg == "android" ? "system.android" : a.pkg) && a.pkg != "android"))
 		return false;
 	mkdir((folder).c_str(), 0775);
 	std::string target = folder + "/" + a.pkg;

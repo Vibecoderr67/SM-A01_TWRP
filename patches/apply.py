@@ -2690,7 +2690,7 @@ def translate(s):
         s = s.replace('v, units[u]);', 'v, units[u].c_str());')
     if 'gui_lookup(' in s and '"gui.hpp"' not in s and 'gui/gui.hpp' not in s:
         first = s.index('#include')
-        s = s[:first] + '#include "gui/gui.hpp"\n' + s[first:]
+        s = s[:first] + '#include "gui.hpp"\n' + s[first:]
     return s
 
 compact('reboot', (('%row8_y%', '640'), ('%row13a_y%', '928'), ('%row18a_y%', '1216'), ('%row17_y%', '1524'), ('%row19_y%', '1580')))
@@ -3730,7 +3730,7 @@ static void gui_user_splash()
 
 extern "C" int gui_init(void)
 {"""))
-edit('gui/gui.cpp', lambda s: '#include <algorithm>\n#include "partitions.hpp"\n' + s)
+edit('gui/gui.cpp', lambda s: '#include <algorithm>\n' + s)
 
 SPLASH_CPP = r"""	} else if (arg == "splashes") {
 		DataManager::SetValue("tw_look_kind", "splash");
