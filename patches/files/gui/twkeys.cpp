@@ -236,7 +236,7 @@ void GUIScrollList::KeyTargets(std::vector<KeyTarget>& out)
 		};
 		auto rect = t.rect;
 		const bool selectable = allowSelection;
-		t.press = [this, rect, selectable]() {
+		t.press = [rect, selectable]() {
 			int x, y, w, h;
 			if (selectable && rect(x, y, w, h))
 				tap(x + w / 2, y + h / 2);

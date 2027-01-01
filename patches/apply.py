@@ -2969,7 +2969,10 @@ static int fm_app(const std::string& arg)
 		app_view();
 	}
 	sync();
-	gui_print("%s\n", ok ? "Готово" : "Не получилось, подробности в логе");
+	if (ok)
+		gui_print("Готово\n");
+	else
+		gui_print("Не получилось, подробности в логе\n");
 	return !ok;
 }
 
